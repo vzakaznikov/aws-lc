@@ -75,8 +75,10 @@ bool SettingsWriter::Commit() {
   }
   bssl::UniquePtr<uint8_t> free_settings(settings);
 
-  using ScopedFILE = std::unique_ptr<FILE, decltype(&fclose)>;
-  ScopedFILE file(fopen(path_.c_str(), "w"), fclose);
+  struct FClose {
+    void operator()(FILE *f) const { if (f) fclose(f); }
+  };
+  std::unique_ptr<FILE, FClose> file(fopen(path_.c_str(), "w"));
   if (!file) {
     return false;
   }

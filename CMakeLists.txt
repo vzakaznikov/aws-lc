@@ -18,6 +18,8 @@ endif()
 
 option(BUILD_TESTING "Build all test targets for AWS-LC" ON)
 option(BUILD_LIBSSL "Build libssl for AWS-LC" ON)
+# When OFF, run_ssl_runner_tests use SSL_RUNNER_SHIM_PATH instead of building bssl_shim.
+option(BUILD_SSL_TEST_SHIM "Build the default bssl_shim for SSL runner tests" ON)
 option(DISABLE_PERL "Disable Perl for AWS-LC" OFF)
 option(DISABLE_GO "Disable Go for AWS-LC" OFF)
 option(ENABLE_FIPS_ENTROPY_CPU_JITTER "Enable FIPS entropy source: CPU Jitter" OFF)
@@ -916,6 +918,17 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   endif()
 endif()
 
+# Shim path and handshaker args for run_ssl_runner_tests (custom shim when BUILD_SSL_TEST_SHIM is OFF).
+# When BUILD_SSL_TEST_SHIM is OFF, the shim path is taken from SSL_RUNNER_SHIM_PATH at run time (environment variable).
+if(BUILD_SSL_TEST_SHIM)
+  set(SSL_RUNNER_SHIM_PATH "$<TARGET_FILE:bssl_shim>")
+  set(SSL_RUNNER_HANDSHAKER_ARGS ${HANDSHAKER_ARGS})
+  set(SSL_RUNNER_TEST_DEPENDS bssl_shim handshaker fips_specific_tests_if_any)
+else()
+  set(SSL_RUNNER_HANDSHAKER_ARGS "")
+  set(SSL_RUNNER_TEST_DEPENDS fips_specific_tests_if_any)
+endif()
+
 # Define GO_TEST_TIMEOUT based on env variable.
 # This is needed because sanitizer test in aarch64 takes 45 mins, which exceeds `go test` default timeout(10m).
 # https://golang.org/pkg/cmd/go/internal/test/
@@ -985,14 +998,27 @@ if(BUILD_TESTING)
     endif()
 
     if(BUILD_LIBSSL)
-      add_custom_target(
-          run_ssl_runner_tests
-          COMMAND cd ssl/test/runner &&
-                  ${GO_EXECUTABLE} test -timeout ${GO_TEST_TIMEOUT} -shim-path $<TARGET_FILE:bssl_shim>
-                    ${HANDSHAKER_ARGS} ${RUNNER_ARGS} ${AWS_LC_SSL_RUNNER_INDEX_FILTER} ${SSL_TRANSFER_ARGS}
-          WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
-          DEPENDS bssl_shim handshaker fips_specific_tests_if_any
-          ${MAYBE_USES_TERMINAL})
+      if(BUILD_SSL_TEST_SHIM)
+        add_custom_target(
+            run_ssl_runner_tests
+            COMMAND cd ssl/test/runner &&
+                    ${GO_EXECUTABLE} test -timeout ${GO_TEST_TIMEOUT} -shim-path ${SSL_RUNNER_SHIM_PATH}
+                      ${SSL_RUNNER_HANDSHAKER_ARGS} ${RUNNER_ARGS} ${AWS_LC_SSL_RUNNER_INDEX_FILTER} ${SSL_TRANSFER_ARGS}
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+            DEPENDS ${SSL_RUNNER_TEST_DEPENDS}
+            ${MAYBE_USES_TERMINAL})
+      else()
+        # Shim path is taken from SSL_RUNNER_SHIM_PATH at run time (environment variable).
+        set(_ssl_runner_extra ${SSL_RUNNER_HANDSHAKER_ARGS} ${RUNNER_ARGS} ${AWS_LC_SSL_RUNNER_INDEX_FILTER} ${SSL_TRANSFER_ARGS})
+        list(JOIN _ssl_runner_extra " " _ssl_runner_extra_str)
+        set(_ssl_runner_cmd "cd ${PROJECT_SOURCE_DIR}/ssl/test/runner && ${GO_EXECUTABLE} test -timeout ${GO_TEST_TIMEOUT} -shim-path \$SSL_RUNNER_SHIM_PATH ${_ssl_runner_extra_str}")
+        add_custom_target(
+            run_ssl_runner_tests
+            COMMAND sh -c "${_ssl_runner_cmd}"
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+            DEPENDS ${SSL_RUNNER_TEST_DEPENDS}
+            ${MAYBE_USES_TERMINAL})
+      endif()
 
       add_custom_target(
           run_tests
